@@ -1,0 +1,23 @@
+[project]
+name = "medical-chatbot"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "python-dotenv",
+    "langchain",
+    "langchain-core",
+    "langchain-community",
+    "langchain-groq",
+    "langchain-postgres",
+    "langchain-huggingface",
+    "langchain-text-splitters",
+    "psycopg[binary]",
+    "sentence-transformers",
+    "docling",
+    "langchain-docling",
+    "hf_xet",
+    "fastapi>=0.135.1",
+    "uvicorn>=0.41.0",
+]

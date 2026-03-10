@@ -1,0 +1,108 @@
+from langchain_core.messages import SystemMessage
+from pydantic import BaseModel, Field
+from typing import List
+from core.llm_factory import get_llm
+from database.vector_store import get_vector_store
+from chatBot.state import AgentState
+
+# We define a strict Pydantic model to force Groq to output clean JSON
+class ProfileExtraction(BaseModel):
+    known_conditions: List[str] = Field(
+        default_factory=list, 
+        description="A list of any medical conditions or diseases the user explicitly mentions having."
+    )
+    current_medications: List[str] = Field(
+        default_factory=list, 
+        description="A list of any medications the user explicitly mentions taking."
+    )
+
+def extract_medical_profile(state: AgentState):
+    """
+    NODE 1: The Memory Extractor.
+    Listens to the user's message and updates their medical profile.
+    """
+    print("--- NODE: Updating Patient Memory ---")
+    llm = get_llm()
+    last_message = state["messages"][-1].content
+    
+    # We bind the strict Pydantic schema to the LLM
+    extractor_llm = llm.with_structured_output(ProfileExtraction)
+    
+    extraction_prompt = f"""
+    Analyze the user's message. If they state they have a medical condition, disease, 
+    or are taking medication, extract it. If not, return empty lists.
+    User Message: {last_message}
+    """
+    
+    # Extract new data using the Pydantic schema
+    try:
+        new_profile_data = extractor_llm.invoke(extraction_prompt)
+    except Exception as e:
+        print(f"Extraction skipped due to parsing error: {e}")
+        new_profile_data = None
+    
+    # Merge new data with existing data on the clipboard
+    current_profile = state.get("patient_profile", {"known_conditions": [], "current_medications": []})
+    
+    if new_profile_data:
+        # Pydantic returns objects, so we access them with dot notation
+        if new_profile_data.known_conditions:
+            current_profile["known_conditions"].extend(new_profile_data.known_conditions)
+        if new_profile_data.current_medications:
+            current_profile["current_medications"].extend(new_profile_data.current_medications)
+            
+    # Clean up duplicates
+    current_profile["known_conditions"] = list(set(current_profile.get("known_conditions", [])))
+    current_profile["current_medications"] = list(set(current_profile.get("current_medications", [])))
+    
+    return {"patient_profile": current_profile}
+
+def retrieve_clinical_data(state: AgentState):
+    """
+    NODE 2: The RAG Engine.
+    Searches Supabase for medical guidelines related to the user's question.
+    """
+    print("--- NODE: Retrieving from Supabase ---")
+    last_message = state["messages"][-1].content
+    vector_store = get_vector_store()
+    
+    retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+    docs = retriever.invoke(last_message)
+    
+    context = "\n\n".join([doc.page_content for doc in docs])
+    
+    return {"retrieved_context": context}
+
+def generate_whatsapp_response(state: AgentState):
+    """
+    NODE 3: The Personalized Generator.
+    Uses the Groq LLM to write a safe, accurate, and personalized response.
+    """
+    print("--- NODE: Generating WhatsApp Response ---")
+    llm = get_llm()
+    
+    context = state.get("retrieved_context", "")
+    profile = state.get("patient_profile", {})
+    
+    system_prompt = f"""You are Arogya Mitra, an expert and empathetic medical AI assistant.
+    
+    PATIENT MEDICAL PROFILE:
+    Known Conditions: {profile.get('known_conditions', 'None reported')}
+    Current Medications: {profile.get('current_medications', 'None reported')}
+    
+    TRUSTED CLINICAL GUIDELINES:
+    {context}
+    
+    INSTRUCTIONS:
+    1. Answer the user's question based ONLY on the Trusted Clinical Guidelines.
+    2. Tailor your advice specifically to the Patient Medical Profile.
+    3. Keep the answer concise, friendly, and formatted for a mobile screen.
+    4. If the answer is not in the guidelines, explicitly state that you do not have enough information.
+    5. Always end by reminding them to consult a human doctor.
+    """
+    recent_messages = state["messages"][-6:]
+    
+    messages = [SystemMessage(content=system_prompt)] + recent_messages
+    response = llm.invoke(messages)
+    
+    return {"messages": [response]}

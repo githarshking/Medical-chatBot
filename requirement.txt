@@ -1,0 +1,13 @@
+python-dotenv
+langchain
+langchain-core
+langchain-community
+langchain-groq
+langchain-postgres
+langchain-huggingface
+langchain-text-splitters
+psycopg[binary]
+sentence-transformers
+docling
+langchain-docling
+hf_xet
