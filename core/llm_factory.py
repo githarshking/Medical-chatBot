@@ -6,34 +6,51 @@ from langchain_community.chat_models import ChatOllama
 # Load the variables from the .env file
 load_dotenv()
 
-def get_llm():
+def get_fast_llm():
     """
-    Returns the appropriate LLM based on the ACTIVE_MODE in the .env file.
+    AGENT 1: The Sprinter. 
+    Used strictly for lightning-fast JSON classification and routing.
     """
     mode = os.getenv("ACTIVE_MODE", "practical").lower()
-
     if mode == "practical":
-        # The blazing-fast cloud option using Groq (Llama-3)
-        print("Initializing Practical Stack: Groq Cloud API")
+        print("⚡ Initializing Fast Classifier: Groq Llama-3.1-8B")
         return ChatGroq(
             groq_api_key=os.getenv("GROQ_API_KEY"),
             model_name="llama-3.1-8b-instant", 
-            temperature=0 # Keep it 0 for medical fact retrieval
+            temperature=0 # Zero creativity, strict rule-following
         )
-        
     elif mode == "ideal":
-        # The high-accuracy local medical model (for future hardware)
-        print("Initializing Ideal Stack: Local Ollama (Med42)")
-        return ChatOllama(
-            model="med42-v2:8b-q5_k_m", 
-            temperature=0
-        )
-        
+        return ChatOllama(model="llama3:8b", temperature=0)
     else:
         raise ValueError("Invalid ACTIVE_MODE set in .env")
 
-# You can test this file by running it directly:
+def get_reasoning_llm():
+    """
+    AGENT 2: The Deep Thinker. 
+    Used for complex clinical reasoning and empathetic responses.
+    """
+    mode = os.getenv("ACTIVE_MODE", "practical").lower()
+    if mode == "practical":
+        print("🧠 Initializing Deep Reasoner: Groq Llama-3.3-70B")
+        return ChatGroq(
+            groq_api_key=os.getenv("GROQ_API_KEY"),
+            model_name="llama-3.3-70b-versatile", # Much larger, smarter model
+            temperature=0.1 # Slight temperature for empathetic nuance
+        )
+    elif mode == "ideal":
+        print("Initializing Ideal Stack: Local Ollama (Med42)")
+        return ChatOllama(model="med42-v2:8b-q5_k_m", temperature=0.1)
+    else:
+        raise ValueError("Invalid ACTIVE_MODE set in .env")
+
+def get_llm():
+    """
+    Fallback for backwards compatibility with existing nodes.
+    Defaults to the Deep Thinker.
+    """
+    return get_reasoning_llm()
+
 if __name__ == "__main__":
-    llm = get_llm()
-    response = llm.invoke("What is the standard treatment for a mild headache?")
+    llm = get_fast_llm()
+    response = llm.invoke("Test connection")
     print(response.content)

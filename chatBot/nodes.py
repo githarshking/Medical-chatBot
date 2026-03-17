@@ -1,9 +1,10 @@
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import SystemMessage, AIMessage
 from pydantic import BaseModel, Field
-from typing import List
-from core.llm_factory import get_llm
+from typing import List, Literal
+from core.llm_factory import get_llm, get_fast_llm
 from database.vector_store import get_vector_store
 from chatBot.state import AgentState
+import json
 
 # We define a strict Pydantic model to force Groq to output clean JSON
 class ProfileExtraction(BaseModel):
@@ -106,3 +107,79 @@ def generate_whatsapp_response(state: AgentState):
     response = llm.invoke(messages)
     
     return {"messages": [response]}
+
+# --- NEW: TRIAGE SCHEMAS & NODES ---
+
+class TriageClassification(BaseModel):
+    is_triage_request: bool
+    esi_level: int = Field(description="1 to 5, where 1 is immediate life-threatening emergency")
+    critical_red_flags: List[str] = Field(default_factory=list)
+    route: Literal["EMERGENCY", "TRIAGE", "GENERAL"] = Field(description="Strict routing instruction")
+    chief_complaint: str
+
+def triage_classifier_node(state: AgentState):
+    """
+    AGENT 1: Fast Triage Classifier. 
+    Single LLM call to detect emergencies and determine the route.
+    """
+    print("--- NODE: Triage Classifier (Agent 1) ---")
+    llm = get_fast_llm() # <--- CHANGED THIS LINE!
+    structured_llm = llm.with_structured_output(TriageClassification)
+    
+    last_message = state["messages"][-1].content
+    
+    prompt = f"""You are a medical triage classifier. Analyze the user's message.
+    STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding, anaphylaxis).
+    STEP 2: Classify ESI Level (1-Resuscitation, 2-Emergent, 3-Urgent, 4-Less Urgent, 5-Non-Urgent).
+    STEP 3: Determine Route: 
+    - "EMERGENCY" (if ESI 1 or critical flags)
+    - "TRIAGE" (if ESI 2-5 symptom checking)
+    - "GENERAL" (if standard medical Q&A)
+    
+    User Message: {last_message}
+    """
+    
+    try:
+        classification = structured_llm.invoke(prompt)
+        classification_dict = classification.dict()
+    except Exception as e:
+        print(f"Classifier error, defaulting to GENERAL: {e}")
+        classification_dict = {"route": "GENERAL", "esi_level": 5, "chief_complaint": "Unknown"}
+        
+    print(f"🩺 Triage Decision: {classification_dict['route']} (ESI: {classification_dict['esi_level']})")
+    return {"triage_classification": classification_dict}
+
+def emergency_response_node(state: AgentState):
+    """
+    Immediate bypass node for critical emergencies. No slow reasoning allowed.
+    """
+    print("--- NODE: Emergency Response Triggered! ---")
+    flags = state.get("triage_classification", {}).get("critical_red_flags", ["critical symptoms"])
+    
+    msg = (
+        "🚨 *MEDICAL EMERGENCY DETECTED* 🚨\n\n"
+        f"You mentioned: {', '.join(flags)}.\n"
+        "This requires immediate medical attention. Please call local emergency services (112 or 108) "
+        "or go to the nearest hospital emergency room immediately. Do not wait."
+    )
+    return {"messages": [AIMessage(content=msg)]}
+
+def triage_reasoner_node(state: AgentState):
+    """
+    AGENT 2: Triage Reasoner.
+    (Future state: We will hook this into the Infermedica API).
+    """
+    print("--- NODE: Triage Reasoner (Agent 2) ---")
+    llm = get_llm()
+    classification = state.get("triage_classification", {})
+    
+    prompt = f"""You are an expert emergency triage nurse.
+    Chief Complaint: {classification.get('chief_complaint')}
+    Calculated ESI Level: {classification.get('esi_level')}
+    
+    Provide a clinical assessment and recommend next steps. Always err on the side of caution.
+    Do not diagnose. Advise them on the urgency of seeing a doctor.
+    """
+    
+    response = llm.invoke([SystemMessage(content=prompt)])
+    return {"messages": [AIMessage(content=response.content)]}

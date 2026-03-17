@@ -73,4 +73,6 @@ async def handle_whatsapp_message(request: Request):
     return Response(content="Received", status_code=200)
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # Get port from environment variable (default to 7860 for Hugging Face)
+    port = int(os.environ.get("PORT", 7860))
+    uvicorn.run(app, host="0.0.0.0", port=port)
