@@ -132,9 +132,9 @@ def triage_classifier_node(state: AgentState):
     STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding, anaphylaxis).
     STEP 2: Classify ESI Level (1-Resuscitation, 2-Emergent, 3-Urgent, 4-Less Urgent, 5-Non-Urgent).
     STEP 3: Determine Route: 
-    - "EMERGENCY" (if ESI 1 or critical flags)
-    - "TRIAGE" (if ESI 2-5 symptom checking)
-    - "GENERAL" (if standard medical Q&A)
+    - "EMERGENCY": ONLY if ESI 1 or critical red flags are present.
+    - "TRIAGE": If the user is reporting ANY of their own symptoms or how they feel (ESI 2-5).
+    - "GENERAL": ONLY if the user is asking factual questions about diseases, drugs, or general health without reporting their own symptoms.
     
     User Message: {last_message}
     """
