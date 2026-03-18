@@ -5,6 +5,12 @@ import redis
 import sys
 import requests
 import socket
+from pydub import AudioSegment
+import io
+from groq import Groq
+
+# Initialize Groq client securely
+groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
 # --- 🚨 HUGGING FACE DNS BYPASS 🚨 ---
 # Hugging Face blocks Meta domains. We force Python to ask Google for the IP instead.
@@ -91,6 +97,66 @@ def send_whatsapp_reply(phone_number, text_message):
         print(f"🔴 Failed to send message: {response.text}")
 
 
+def process_voice_note(media_id):
+    """
+    Downloads the audio from Meta, tries to transcribe it with Groq, 
+    and automatically converts to MP3 if Groq rejects the OGG format.
+    """
+    access_token = os.getenv("META_ACCESS_TOKEN")
+    
+    # 1. Ask Meta for the actual media URL using the media_id
+    url_req = requests.get(
+        f"https://graph.facebook.com/v18.0/{media_id}",
+        headers={"Authorization": f"Bearer {access_token}"}
+    )
+    media_url = url_req.json().get("url")
+    
+    if not media_url:
+        print("❌ Failed to get media URL from Meta.")
+        return None
+
+    # 2. Download the actual audio bytes
+    audio_req = requests.get(
+        media_url, 
+        headers={"Authorization": f"Bearer {access_token}"}
+    )
+    audio_bytes = audio_req.content
+
+    # 3. Try transcribing the raw OGG file first (Fastest path)
+    try:
+        print("🎙️ Attempting transcription with raw WhatsApp audio...")
+        transcription = groq_client.audio.transcriptions.create(
+            model="whisper-large-v3-turbo",
+            file=("audio.ogg", audio_bytes),
+            response_format="text"
+        )
+        return transcription
+
+    # 4. The Self-Healing Fallback (If Groq rejects OGG, convert to MP3)
+    except Exception as e:
+        print(f"⚠️ Groq rejected the OGG file: {e}. Converting to MP3 on the fly...")
+        try:
+            # Convert in memory (no slow saving to disk)
+            ogg_io = io.BytesIO(audio_bytes)
+            audio = AudioSegment.from_file(ogg_io, format="ogg")
+            
+            mp3_io = io.BytesIO()
+            audio.export(mp3_io, format="mp3")
+            mp3_bytes = mp3_io.getvalue()
+            
+            print("🎙️ Attempting transcription with converted MP3...")
+            transcription = groq_client.audio.transcriptions.create(
+                model="whisper-large-v3-turbo",
+                file=("audio.mp3", mp3_bytes),
+                response_format="text"
+            )
+            return transcription
+            
+        except Exception as conversion_error:
+            print(f"❌ Utter failure during audio conversion/transcription: {conversion_error}")
+            return None
+
+
 def process_whatsapp_message(payload):
     """
     Unpacks the WhatsApp JSON, runs the AI, and gets the reply.
@@ -104,7 +170,21 @@ def process_whatsapp_message(payload):
         if 'messages' in changes:
             msg_data = changes['messages'][0]
             user_phone = msg_data['from']  # Their WhatsApp Number
-            user_text = msg_data['text']['body'] # What they typed
+            
+            # --- UPDATE THIS SECTION ---
+            if msg_data.get('type') == 'text':
+                user_text = msg_data['text']['body']
+            elif msg_data.get('type') == 'audio':
+                media_id = msg_data['audio']['id']
+                print(f"📥 Voice note received! Media ID: {media_id}")
+                user_text = process_voice_note(media_id)
+                if not user_text:
+                    send_whatsapp_reply(user_phone, "Sorry, I couldn't understand that voice note. Could you please type it out?")
+                    return
+            else:
+                print("⚠️ Ignored non-text/non-audio message.")
+                return
+            # ---------------------------
 
             print(f"\n📩 Processing message from {user_phone}: '{user_text}'")
 

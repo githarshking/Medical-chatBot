@@ -20,4 +20,6 @@ dependencies = [
     "hf_xet",
     "fastapi>=0.135.1",
     "uvicorn>=0.41.0",
+    "pydub==0.25.1",
+    "groq==0.4.2",
 ]
