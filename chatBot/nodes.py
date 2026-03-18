@@ -1,10 +1,11 @@
 from langchain_core.messages import SystemMessage, AIMessage
 from pydantic import BaseModel, Field
 from typing import List, Literal
-from core.llm_factory import get_llm, get_fast_llm
+from core.llm_factory import get_llm, get_fast_llm, get_reasoning_llm
 from database.vector_store import get_vector_store
 from chatBot.state import AgentState
 import json
+from langdetect import detect
 
 # We define a strict Pydantic model to force Groq to output clean JSON
 class ProfileExtraction(BaseModel):
@@ -77,13 +78,13 @@ def retrieve_clinical_data(state: AgentState):
 def generate_whatsapp_response(state: AgentState):
     """
     NODE 3: The Personalized Generator.
-    Uses the Groq LLM to write a safe, accurate, and personalized response.
     """
     print("--- NODE: Generating WhatsApp Response ---")
-    llm = get_llm()
+    llm = get_reasoning_llm()
     
     context = state.get("retrieved_context", "")
     profile = state.get("patient_profile", {})
+    user_lang = state.get("detected_language", "en") # Grab the language!
     
     system_prompt = f"""You are Arogya Mitra, an expert and empathetic medical AI assistant.
     
@@ -100,6 +101,11 @@ def generate_whatsapp_response(state: AgentState):
     3. Keep the answer concise, friendly, and formatted for a mobile screen.
     4. If the answer is not in the guidelines, explicitly state that you do not have enough information.
     5. Always end by reminding them to consult a human doctor.
+    
+    CRITICAL LANGUAGE INSTRUCTION:
+    The user is communicating in the ISO language code: '{user_lang}'.
+    You MUST write your entire final response natively in '{user_lang}'. 
+    If '{user_lang}' is 'en', reply in English. If it is 'hi', reply in Hindi, etc.
     """
     recent_messages = state["messages"][-6:]
     
@@ -128,6 +134,16 @@ def triage_classifier_node(state: AgentState):
     
     last_message = state["messages"][-1].content
     
+    # --- NEW: DETECT LANGUAGE INSTANTLY ---
+    try:
+        # detect() returns an ISO code like 'hi' for Hindi, 'bn' for Bengali, 'en' for English
+        lang_code = detect(last_message)
+    except Exception:
+        lang_code = "en" # Fallback to English if it's just an emoji or weird text
+        
+    print(f"🌍 Detected Language Code: {lang_code}")
+    # --------------------------------------
+    
     prompt = f"""You are a medical triage classifier. Analyze the user's message.
     STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding, anaphylaxis).
     STEP 2: Classify ESI Level (1-Resuscitation, 2-Emergent, 3-Urgent, 4-Less Urgent, 5-Non-Urgent).
@@ -138,6 +154,7 @@ def triage_classifier_node(state: AgentState):
     
     User Message: {last_message}
     """
+
     
     try:
         classification = structured_llm.invoke(prompt)
@@ -147,7 +164,8 @@ def triage_classifier_node(state: AgentState):
         classification_dict = {"route": "GENERAL", "esi_level": 5, "chief_complaint": "Unknown"}
         
     print(f"🩺 Triage Decision: {classification_dict['route']} (ESI: {classification_dict['esi_level']})")
-    return {"triage_classification": classification_dict}
+    # Make sure to return the detected_language so it saves to the state!
+    return {"triage_classification": classification_dict, "detected_language": lang_code}
 
 def emergency_response_node(state: AgentState):
     """

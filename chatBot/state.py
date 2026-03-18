@@ -25,3 +25,6 @@ class AgentState(TypedDict):
     
     # The context retrieved from Supabase
     retrieved_context: str
+    
+    # NEW: Store the user's spoken or typed language
+    detected_language: str
