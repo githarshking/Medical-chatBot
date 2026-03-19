@@ -28,3 +28,6 @@ class AgentState(TypedDict):
     
     # NEW: Store the user's spoken or typed language
     detected_language: str
+    
+    # NEW: Store GPS coordinates if the user drops a pin
+    location_data: dict

@@ -6,6 +6,7 @@ from database.vector_store import get_vector_store
 from chatBot.state import AgentState
 import json
 from langdetect import detect
+from chatBot.tools import fetch_nearby_hospitals
 
 # We define a strict Pydantic model to force Groq to output clean JSON
 class ProfileExtraction(BaseModel):
@@ -201,3 +202,24 @@ def triage_reasoner_node(state: AgentState):
     
     response = llm.invoke([SystemMessage(content=prompt)])
     return {"messages": [AIMessage(content=response.content)]}
+
+def clinic_finder_node(state: AgentState):
+    """
+    Bypasses the LLM entirely. Fetches clinics and formats a hardcoded response.
+    """
+    print("--- NODE: Clinic Finder Triggered ---")
+    loc = state.get("location_data")
+    
+    if not loc or "lat" not in loc or "lon" not in loc:
+        return {"messages": [AIMessage(content="I couldn't read your location pin. Please try sharing it again.")]}
+
+    hospitals = fetch_nearby_hospitals(loc["lat"], loc["lon"])
+    
+    if not hospitals:
+        return {"messages": [AIMessage(content="I couldn't find any clinics or hospitals within 5km of your location on the open map.")]}
+
+    msg = "🏥 *Here are the nearest healthcare facilities:* \n\n"
+    for h in hospitals:
+        msg += f"*{h['name']}*\n📍 Distance: {h['distance_km']} km\n🗺️ Map: {h['google_maps_link']}\n\n"
+
+    return {"messages": [AIMessage(content=msg)]}

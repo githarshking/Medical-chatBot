@@ -8,8 +8,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from chatBot.state import AgentState
 from chatBot.nodes import (
     extract_medical_profile, retrieve_clinical_data, generate_whatsapp_response,
-    triage_classifier_node, emergency_response_node, triage_reasoner_node
+    triage_classifier_node, emergency_response_node, triage_reasoner_node,
+    clinic_finder_node
 )
+
+def route_start(state: AgentState):
+    """Checks if the user sent a location pin before doing any LLM processing."""
+    if state.get("location_data"):
+        return "clinic_finder"
+    return "triage_classifier"
 
 def route_triage(state: AgentState):
     """
@@ -38,9 +45,10 @@ def build_arogya_mitra_graph():
     workflow.add_node("profile_extractor", extract_medical_profile)
     workflow.add_node("clinical_retriever", retrieve_clinical_data)
     workflow.add_node("response_generator", generate_whatsapp_response)
+    workflow.add_node("clinic_finder", clinic_finder_node)
 
-    # 2. Graph Flow: Everyone starts at the Classifier tollbooth
-    workflow.add_edge(START, "triage_classifier")
+    # 2. START Routing (Fork at the very beginning)
+    workflow.add_conditional_edges(START, route_start)
 
     # 3. The Router (The Fork in the Road)
     workflow.add_conditional_edges(
@@ -52,6 +60,7 @@ def build_arogya_mitra_graph():
     # 4. Route Terminations
     workflow.add_edge("emergency_response", END)
     workflow.add_edge("triage_reasoner", END) # In the future, this might loop back to user questions
+    workflow.add_edge("clinic_finder", END)
     
     # 5. RAG General Path merges at the generator
     workflow.add_edge("profile_extractor", "response_generator")

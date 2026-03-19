@@ -171,20 +171,31 @@ def process_whatsapp_message(payload):
             msg_data = changes['messages'][0]
             user_phone = msg_data['from']  # Their WhatsApp Number
             
-            # --- UPDATE THIS SECTION ---
+            location_dict = None # Initialize empty
+
+            # --- ROUTING THE INCOMING MESSAGE TYPE ---
             if msg_data.get('type') == 'text':
                 user_text = msg_data['text']['body']
+                
             elif msg_data.get('type') == 'audio':
                 media_id = msg_data['audio']['id']
-                print(f"📥 Voice note received! Media ID: {media_id}")
                 user_text = process_voice_note(media_id)
                 if not user_text:
-                    send_whatsapp_reply(user_phone, "Sorry, I couldn't understand that voice note. Could you please type it out?")
+                    send_whatsapp_reply(user_phone, "Sorry, I couldn't understand that voice note.")
                     return
+                    
+            elif msg_data.get('type') == 'location':
+                # Catch the live location pin!
+                lat = msg_data['location']['latitude']
+                lon = msg_data['location']['longitude']
+                location_dict = {"lat": lat, "lon": lon}
+                user_text = f"User shared GPS coordinates: {lat}, {lon}"
+                print(f"📍 Location Pin Received: {lat}, {lon}")
+                
             else:
-                print("⚠️ Ignored non-text/non-audio message.")
+                print("⚠️ Ignored unsupported message type.")
                 return
-            # ---------------------------
+            # -----------------------------------------
 
             print(f"\n📩 Processing message from {user_phone}: '{user_text}'")
 
@@ -193,7 +204,11 @@ def process_whatsapp_message(payload):
             final_reply = ""
             
             for output in arogya_mitra.stream(
-                {"messages": [("user", user_text)], "user_id": user_phone},
+                {
+                    "messages": [("user", user_text)], 
+                    "user_id": user_phone,
+                    "location_data": location_dict # <-- Inject the coordinates!
+                },
                 config=config,
                 stream_mode="values"
             ):
