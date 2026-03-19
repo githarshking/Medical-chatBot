@@ -135,12 +135,15 @@ def triage_classifier_node(state: AgentState):
     
     last_message = state["messages"][-1].content
     
-    # --- NEW: DETECT LANGUAGE INSTANTLY ---
+    # --- DETECT LANGUAGE INSTANTLY ---
     try:
-        # detect() returns an ISO code like 'hi' for Hindi, 'bn' for Bengali, 'en' for English
-        lang_code = detect(last_message)
+        # If it's a very short greeting, default to English
+        if len(last_message.split()) < 3 and last_message.lower() in ["hi", "hello", "hey", "help"]:
+            lang_code = "en"
+        else:
+            lang_code = detect(last_message)
     except Exception:
-        lang_code = "en" # Fallback to English if it's just an emoji or weird text
+        lang_code = "en" # Fallback to English
         
     print(f"🌍 Detected Language Code: {lang_code}")
     # --------------------------------------
@@ -152,6 +155,11 @@ def triage_classifier_node(state: AgentState):
     - "EMERGENCY": ONLY if ESI 1 or critical red flags are present.
     - "TRIAGE": If the user is reporting ANY of their own symptoms or how they feel (ESI 2-5).
     - "GENERAL": ONLY if the user is asking factual questions about diseases, drugs, or general health without reporting their own symptoms.
+    
+    CRITICAL JSON INSTRUCTIONS:
+    - `esi_level` MUST be a raw integer (e.g., 5), NOT a string (e.g., "5").
+    - `is_triage_request` MUST be a raw boolean (true/false), NOT a string.
+    - `critical_red_flags` MUST be a proper JSON array.
     
     User Message: {last_message}
     """
