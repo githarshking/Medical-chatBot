@@ -30,4 +30,7 @@ class AgentState(TypedDict):
     detected_language: str
     
     # NEW: Store GPS coordinates if the user drops a pin
-    location_data: dict
+    location_data: dict 
+    
+    # NEW: Carries the notification string if long-term memory is updated
+    memory_update_msg: str

@@ -9,7 +9,7 @@ from chatBot.state import AgentState
 from chatBot.nodes import (
     extract_medical_profile, retrieve_clinical_data, generate_whatsapp_response,
     triage_classifier_node, emergency_response_node, triage_reasoner_node,
-    clinic_finder_node
+    clinic_finder_node, memory_manager_node
 )
 
 def route_start(state: AgentState):
@@ -46,6 +46,7 @@ def build_arogya_mitra_graph():
     workflow.add_node("clinical_retriever", retrieve_clinical_data)
     workflow.add_node("response_generator", generate_whatsapp_response)
     workflow.add_node("clinic_finder", clinic_finder_node)
+    workflow.add_node("memory_manager", memory_manager_node) # <-- Add it here
 
     # 2. START Routing (Fork at the very beginning)
     workflow.add_conditional_edges(START, route_start)
@@ -57,15 +58,18 @@ def build_arogya_mitra_graph():
         ["emergency_response", "triage_reasoner", "profile_extractor", "clinical_retriever"]
     )
 
-    # 4. Route Terminations
-    workflow.add_edge("emergency_response", END)
-    workflow.add_edge("triage_reasoner", END) # In the future, this might loop back to user questions
-    workflow.add_edge("clinic_finder", END)
-    
-    # 5. RAG General Path merges at the generator
+    # 2. RAG Path merges at the generator
     workflow.add_edge("profile_extractor", "response_generator")
     workflow.add_edge("clinical_retriever", "response_generator")
-    workflow.add_edge("response_generator", END)
+
+    # 3. EVERYTHING routes to the memory manager before ending!
+    workflow.add_edge("response_generator", "memory_manager")
+    workflow.add_edge("emergency_response", "memory_manager")
+    workflow.add_edge("triage_reasoner", "memory_manager")
+    workflow.add_edge("clinic_finder", "memory_manager")
+    
+    # 4. The Manager cleans up, and then ends the graph
+    workflow.add_edge("memory_manager", END)
 
     # Add Memory
     memory = MemorySaver()
