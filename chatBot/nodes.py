@@ -1,38 +1,54 @@
 from langchain_core.messages import SystemMessage, AIMessage, RemoveMessage
 from pydantic import BaseModel, Field
-from typing import List, Literal
+from typing import List, Literal, Optional
 from core.llm_factory import get_llm, get_fast_llm, get_reasoning_llm
 from database.vector_store import get_vector_store
 from chatBot.state import AgentState
 import json
 from langdetect import detect
 from chatBot.tools import fetch_nearby_hospitals
+import os
+from dotenv import load_dotenv
+load_dotenv()
 
-# We define a strict Pydantic model to force Groq to output clean JSON
+from supabase import create_client, Client
+
+# 1. THE UPGRADED SCHEMA
 class ProfileExtraction(BaseModel):
-    known_conditions: List[str] = Field(
-        default_factory=list, 
-        description="A list of any medical conditions or diseases the user explicitly mentions having."
-    )
-    current_medications: List[str] = Field(
-        default_factory=list, 
-        description="A list of any medications the user explicitly mentions taking."
-    )
+    name: Optional[str] = Field(default=None, description="The user's preferred name.")
+    age: Optional[int] = Field(default=None, description="The user's age in years.")
+    gender: Optional[str] = Field(default=None, description="The user's gender.")
+    weight: Optional[str] = Field(default=None, description="The user's weight, including units (e.g., '70kg' or '150lbs').")
+    height: Optional[str] = Field(default=None, description="The user's height, including units (e.g., '5ft 10in' or '175cm').")
+    known_conditions: List[str] = Field(default_factory=list, description="Medical conditions or diseases.")
+    current_medications: List[str] = Field(default_factory=list, description="Current medications.")
 
+# 2. THE UPGRADED EXTRACTOR
 def extract_medical_profile(state: AgentState):
-    """
-    NODE 1: The Memory Extractor.
-    Updates the medical profile and flags new additions for the user.
-    """
     print("--- NODE: Updating Patient Memory ---")
     llm = get_llm()
     last_message = state["messages"][-1].content
+    user_phone = state.get("user_id")
+    
+    # --- FIX: INITIALIZE SUPABASE JUS-IN-TIME ---
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY")
+    supabase_client = None
+    
+    if supabase_url and supabase_key:
+        try:
+            supabase_client = create_client(supabase_url, supabase_key)
+        except Exception as e:
+            print(f"❌ Supabase Connection Error: {e}")
+    else:
+        print("⚠️ Environment variables SUPABASE_URL or SUPABASE_SERVICE_KEY are still missing!")
+    # --------------------------------------------
     
     extractor_llm = llm.with_structured_output(ProfileExtraction)
     
     extraction_prompt = f"""
-    Analyze the user's message. If they state they have a medical condition, disease, 
-    or are taking medication, extract it. If not, return empty lists.
+    Analyze the user's message. Extract their name, age, gender, weight, height, 
+    medical conditions, or medications if explicitly stated. If not stated, leave null/empty.
     User Message: {last_message}
     """
     
@@ -46,7 +62,24 @@ def extract_medical_profile(state: AgentState):
     update_notices = []
     
     if new_profile_data:
-        # Check for TRULY new conditions (avoid duplicates)
+        # Update demographics if newly provided
+        if new_profile_data.name and new_profile_data.name != current_profile.get("name"):
+            current_profile["name"] = new_profile_data.name
+            update_notices.append(f"name ({new_profile_data.name})")
+        if new_profile_data.age and new_profile_data.age != current_profile.get("age"):
+            current_profile["age"] = new_profile_data.age
+            update_notices.append(f"age ({new_profile_data.age})")
+        if new_profile_data.gender and new_profile_data.gender != current_profile.get("gender"):
+            current_profile["gender"] = new_profile_data.gender
+            update_notices.append(f"gender ({new_profile_data.gender})")
+        if new_profile_data.weight and new_profile_data.weight != current_profile.get("weight"):
+            current_profile["weight"] = new_profile_data.weight
+            update_notices.append(f"weight ({new_profile_data.weight})")
+        if new_profile_data.height and new_profile_data.height != current_profile.get("height"):
+            current_profile["height"] = new_profile_data.height
+            update_notices.append(f"height ({new_profile_data.height})")
+
+        # Update conditions and medications
         new_conditions = [c for c in new_profile_data.known_conditions if c.lower() not in [ext.lower() for ext in current_profile.get("known_conditions", [])]]
         new_medications = [m for m in new_profile_data.current_medications if m.lower() not in [ext.lower() for ext in current_profile.get("current_medications", [])]]
         
@@ -57,11 +90,34 @@ def extract_medical_profile(state: AgentState):
             current_profile["current_medications"].extend(new_medications)
             update_notices.append(f"medications ({', '.join(new_medications)})")
             
-    # Generate the notification string if something new was added
+    # Permanently Save to Supabase
+    if update_notices and user_phone:
+        if supabase_client:
+            try:
+                print("💾 Writing demographics and conditions to Supabase...")
+                supabase_client.table("patients").upsert({
+                    "phone_number": user_phone,
+                    "name": current_profile.get("name"),
+                    "age": current_profile.get("age"),
+                    "gender": current_profile.get("gender"),
+                    "weight": current_profile.get("weight"),
+                    "height": current_profile.get("height"),
+                    "known_conditions": current_profile["known_conditions"],
+                    "current_medications": current_profile["current_medications"]
+                }).execute()
+            except Exception as db_error:
+                print(f"❌ Supabase DB Error: {db_error}")
+        else:
+            print("⚠️ Supabase Client is None. Cannot save to DB.")
+
     memory_update_msg = ""
     if update_notices:
-        memory_update_msg = f"\n\n*(Note: I have safely updated your medical profile to include your new {' and '.join(update_notices)}. Let me know if you need to change this!)*"
-        print(f"💾 NEW MEMORY SAVED: {memory_update_msg}")
+        if supabase_client:
+            memory_update_msg = f"\n\n*(Note: I have permanently saved your {', '.join(update_notices)} to your secure medical file.)*"
+            print(f"✅ NEW MEMORY SECURED: {memory_update_msg}")
+        else:
+            memory_update_msg = f"\n\n*(Note: I noted your {', '.join(update_notices)} for this chat, but my database is currently offline so it is not permanently saved yet.)*"
+            print("⚠️ MEMORY SAVED LOCALLY ONLY (DB OFFLINE)")
 
     return {"patient_profile": current_profile, "memory_update_msg": memory_update_msg}
 
@@ -81,23 +137,24 @@ def retrieve_clinical_data(state: AgentState):
     
     return {"retrieved_context": context}
 
+# 3. THE UPGRADED GENERATOR
 def generate_whatsapp_response(state: AgentState):
-    """
-    NODE 3: The Personalized Generator.
-    """
     print("--- NODE: Generating WhatsApp Response ---")
     llm = get_reasoning_llm()
     
     context = state.get("retrieved_context", "")
     profile = state.get("patient_profile", {})
     user_lang = state.get("detected_language", "en")
-    
-    # Grab the notification string generated by Node 1
     memory_notification = state.get("memory_update_msg", "")
     
     system_prompt = f"""You are Arogya Mitra, an expert and empathetic medical AI assistant.
     
     PATIENT MEDICAL PROFILE:
+    Name: {profile.get('name', 'Unknown')}
+    Age: {profile.get('age', 'Unknown')}
+    Gender: {profile.get('gender', 'Unknown')}
+    Height: {profile.get('height', 'Unknown')}
+    Weight: {profile.get('weight', 'Unknown')}
     Known Conditions: {profile.get('known_conditions', 'None reported')}
     Current Medications: {profile.get('current_medications', 'None reported')}
     
@@ -106,7 +163,7 @@ def generate_whatsapp_response(state: AgentState):
     
     INSTRUCTIONS:
     1. Answer the user's question based ONLY on the Trusted Clinical Guidelines.
-    2. Tailor your advice specifically to the Patient Medical Profile.
+    2. Tailor your advice specifically to the Patient Medical Profile. Only mention their profile attributes if they are medically relevant to their question.
     3. Keep the answer concise, friendly, and formatted for a mobile screen.
     4. If the answer is not in the guidelines, explicitly state that you do not have enough information.
     5. Always end by reminding them to consult a human doctor.
@@ -119,7 +176,6 @@ def generate_whatsapp_response(state: AgentState):
     You MUST write your entire final response natively in '{user_lang}'.
     """
     recent_messages = state["messages"][-6:]
-    
     messages = [SystemMessage(content=system_prompt)] + recent_messages
     response = llm.invoke(messages)
     
@@ -177,7 +233,7 @@ def triage_classifier_node(state: AgentState):
     
     try:
         classification = structured_llm.invoke(prompt)
-        classification_dict = classification.dict()
+        classification_dict = classification.model_dump()
     except Exception as e:
         print(f"Classifier error, defaulting to GENERAL: {e}")
         classification_dict = {"route": "GENERAL", "esi_level": 5, "chief_complaint": "Unknown"}
@@ -207,7 +263,7 @@ def triage_reasoner_node(state: AgentState):
     (Future state: We will hook this into the Infermedica API).
     """
     print("--- NODE: Triage Reasoner (Agent 2) ---")
-    llm = get_llm()
+    llm = get_reasoning_llm()
     classification = state.get("triage_classification", {})
     
     prompt = f"""You are an expert emergency triage nurse.

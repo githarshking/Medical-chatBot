@@ -7,6 +7,10 @@ import requests
 import socket
 from pydub import AudioSegment
 import io
+from dotenv import load_dotenv
+
+load_dotenv() 
+
 from groq import Groq
 
 # Initialize Groq client securely
@@ -39,10 +43,6 @@ socket.getaddrinfo = custom_getaddrinfo
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from chatBot.graph import build_arogya_mitra_graph
-
-from dotenv import load_dotenv
-
-load_dotenv() 
 
 REDIS_URL = os.getenv("UPSTASH_REDIS_URL")
 

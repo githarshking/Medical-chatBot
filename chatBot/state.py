@@ -4,8 +4,11 @@ from langchain_core.messages import BaseMessage
 
 # 1. Define the Patient's Medical Memory
 class PatientProfile(TypedDict, total=False):
-    age: Optional[str]
+    name: Optional[str]
+    age: Optional[int]
     gender: Optional[str]
+    weight: Optional[str]
+    height: Optional[str]
     known_conditions: List[str]
     current_medications: List[str]
 
