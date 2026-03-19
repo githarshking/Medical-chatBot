@@ -147,6 +147,9 @@ def generate_whatsapp_response(state: AgentState):
     user_lang = state.get("detected_language", "en")
     memory_notification = state.get("memory_update_msg", "")
     
+    # Only add the instruction if there is actually a notification to append
+    mem_instruction = f"6. You MUST append this exact text to the very end of your response: {memory_notification}" if memory_notification else "6. Do not append any memory notices."
+    
     system_prompt = f"""You are Arogya Mitra, an expert and empathetic medical AI assistant.
     
     PATIENT MEDICAL PROFILE:
@@ -163,13 +166,11 @@ def generate_whatsapp_response(state: AgentState):
     
     INSTRUCTIONS:
     1. Answer the user's question based ONLY on the Trusted Clinical Guidelines.
-    2. Tailor your advice specifically to the Patient Medical Profile. Only mention their profile attributes if they are medically relevant to their question.
+    2. Tailor your advice specifically to the Patient Medical Profile.
     3. Keep the answer concise, friendly, and formatted for a mobile screen.
     4. If the answer is not in the guidelines, explicitly state that you do not have enough information.
     5. Always end by reminding them to consult a human doctor.
-    6. If the MEMORY NOTIFICATION below is not empty, you MUST append it EXACTLY as written to the very end of your response.
-    
-    MEMORY NOTIFICATION: {memory_notification}
+    {mem_instruction}
     
     CRITICAL LANGUAGE INSTRUCTION:
     The user is communicating in the ISO language code: '{user_lang}'.
@@ -202,30 +203,32 @@ def triage_classifier_node(state: AgentState):
     last_message = state["messages"][-1].content
     
     # --- DETECT LANGUAGE INSTANTLY ---
+    clean_msg = last_message.strip().lower()
     try:
-        # If it's a very short greeting, default to English
-        if len(last_message.split()) < 3 and last_message.lower() in ["hi", "hello", "hey", "help"]:
+        # If it's 3 words or less (e.g., "Hii", "Hello", "Reply in English"), default to English
+        if len(clean_msg.split()) <= 3:
             lang_code = "en"
         else:
             lang_code = detect(last_message)
     except Exception:
-        lang_code = "en" # Fallback to English
+        lang_code = "en" # Fallback
         
     print(f"🌍 Detected Language Code: {lang_code}")
     # --------------------------------------
     
     prompt = f"""You are a medical triage classifier. Analyze the user's message.
-    STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding, anaphylaxis).
+    STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding).
     STEP 2: Classify ESI Level (1-Resuscitation, 2-Emergent, 3-Urgent, 4-Less Urgent, 5-Non-Urgent).
     STEP 3: Determine Route: 
     - "EMERGENCY": ONLY if ESI 1 or critical red flags are present.
-    - "TRIAGE": If the user is reporting ANY of their own symptoms or how they feel (ESI 2-5).
-    - "GENERAL": ONLY if the user is asking factual questions about diseases, drugs, or general health without reporting their own symptoms.
+    - "TRIAGE": If the user is reporting ANY of their own symptoms.
+    - "GENERAL": If the user is asking general questions, greeting you ("hi", "hello"), or giving system commands ("reply in english").
+    
+    CRITICAL ESCAPE HATCH: If the user is just saying hello, testing the bot, or giving a command, YOU MUST set route to "GENERAL", esi_level to 5, and chief_complaint to "None". DO NOT hallucinate or make up symptoms!
     
     CRITICAL JSON INSTRUCTIONS:
-    - `esi_level` MUST be a raw integer (e.g., 5), NOT a string (e.g., "5").
-    - `is_triage_request` MUST be a raw boolean (true/false), NOT a string.
-    - `critical_red_flags` MUST be a proper JSON array.
+    - `esi_level` MUST be a raw integer (e.g., 5).
+    - `is_triage_request` MUST be a raw boolean (true/false).
     
     User Message: {last_message}
     """
