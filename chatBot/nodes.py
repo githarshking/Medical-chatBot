@@ -188,7 +188,7 @@ class TriageClassification(BaseModel):
     is_triage_request: bool
     esi_level: int = Field(description="1 to 5, where 1 is immediate life-threatening emergency")
     critical_red_flags: List[str] = Field(default_factory=list)
-    route: Literal["EMERGENCY", "TRIAGE", "GENERAL"] = Field(description="Strict routing instruction")
+    route: Literal["EMERGENCY", "TRIAGE", "GENERAL", "REMINDER"] = Field(description="Strict routing instruction")
     chief_complaint: str
 
 def triage_classifier_node(state: AgentState):
@@ -222,6 +222,7 @@ def triage_classifier_node(state: AgentState):
     STEP 3: Determine Route: 
     - "EMERGENCY": ONLY if ESI 1 or critical red flags are present.
     - "TRIAGE": If the user is reporting ANY of their own symptoms.
+    - "REMINDER": If the user is asking to set, cancel, or manage medication reminders.
     - "GENERAL": If the user is asking general questions, greeting you ("hi", "hello"), or giving system commands ("reply in english").
     
     CRITICAL ESCAPE HATCH: If the user is just saying hello, testing the bot, or giving a command, YOU MUST set route to "GENERAL", esi_level to 5, and chief_complaint to "None". DO NOT hallucinate or make up symptoms!
@@ -316,3 +317,77 @@ def memory_manager_node(state: AgentState):
         return {"messages": [RemoveMessage(id=m.id) for m in messages_to_delete]}
         
     return {"messages": []}
+
+class ReminderDetails(BaseModel):
+    intent: Literal["SET", "CANCEL", "INCOMPLETE"] = Field(description="Does the user want to set or cancel a reminder? If details are missing, choose INCOMPLETE.")
+    medicine_name: Optional[str] = Field(default=None, description="The name of the medicine.")
+    time_24h: Optional[str] = Field(default=None, description="The daily reminder time in strict 24-hour HH:MM format (e.g., '20:00' for 8 PM).")
+    reply_to_user: str = Field(description="The conversational reply to send to the user.")
+
+from datetime import datetime
+import pytz  # Make sure 'pytz' is in your requirements.txt!
+
+def reminder_agent_node(state: AgentState):
+    """
+    AGENT 3: The Reminder Specialist.
+    Calculates exact 24-hour times and interacts with Supabase.
+    """
+    print("--- NODE: Reminder Agent (Agent 3) ---")
+    llm = get_fast_llm()
+    structured_llm = llm.with_structured_output(ReminderDetails)
+    
+    last_message = state["messages"][-1].content
+    user_phone = state.get("user_id")
+    
+    # ⏰ Grab the current time in Bengaluru/India so the AI can do math!
+    ist_timezone = pytz.timezone('Asia/Kolkata')
+    current_time = datetime.now(ist_timezone)
+    current_time_str = current_time.strftime("%I:%M %p")
+    
+    prompt = f"""You are the Arogya Mitra Reminder Specialist.
+    Your ONLY job is to help the user set or cancel daily medication reminders.
+    
+    CURRENT CLOCK TIME (IST): {current_time_str}
+    
+    User Message: "{last_message}"
+    
+    RULES:
+    1. To SET a reminder, you MUST have the 'medicine_name'.
+    2. You MUST convert their requested time into a strict 24-hour 'time_24h' format (HH:MM). 
+       - Example: "8 PM" -> "20:00". "9:30 AM" -> "09:30".
+       - If they say "in 2 hours", look at the CURRENT CLOCK TIME, do the math, and output the HH:MM.
+    3. If either medicine or time is missing, set intent to "INCOMPLETE" and make 'reply_to_user' ask politely for the missing info (e.g., "What time should I remind you to take your Dolo 650?").
+    4. If they want to cancel, set intent to "CANCEL" and ask which medicine.
+    5. If you have both medicine and 24h time, set intent to "SET" and confirm it.
+    """
+    
+    details = structured_llm.invoke(prompt)
+    
+    # --- TOOL EXECUTION: SAVING TO SUPABASE ---
+    if details.intent == "SET" and details.medicine_name and details.time_24h:
+        print(f"🛠️ TOOL CALL: Creating Supabase Reminder for {user_phone} | Med: {details.medicine_name} | 24H Time: {details.time_24h}")
+        
+        supabase_url = os.environ.get("SUPABASE_URL")
+        supabase_key = os.environ.get("SUPABASE_SERVICE_KEY")
+        if supabase_url and supabase_key:
+            try:
+                supabase_client = create_client(supabase_url, supabase_key)
+                
+                # We save the strict HH:MM time into the database
+                supabase_client.table("reminders").insert({
+                    "patient_id": user_phone,
+                    "item_name": details.medicine_name,
+                    "reminder_type": "pill",
+                    "cron_expression": details.time_24h, # Saving '20:00' here!
+                    "is_active": True
+                }).execute()
+                print("✅ Reminder saved to DB successfully in 24H format!")
+            except Exception as e:
+                print(f"❌ Failed to save reminder to DB: {e}")
+                details.reply_to_user = "I'm sorry, my database is offline. I couldn't save your reminder."
+                
+    elif details.intent == "CANCEL":
+        print(f"🛠️ TOOL CALL: Agent attempting to cancel reminders for {user_phone}")
+        # Add Supabase delete logic here later!
+    
+    return {"messages": [AIMessage(content=details.reply_to_user)]}

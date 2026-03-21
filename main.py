@@ -75,66 +75,42 @@ async def handle_whatsapp_message(request: Request):
     return Response(content="Received", status_code=200)
 
 # =================================================================
-# PHASE 4: PROACTIVE SCHEDULER ENGINE (ISOLATED TRACK)
+# PHASE 4: PROACTIVE SCHEDULER ENGINE (PIGGYBACK PATTERN)
 # =================================================================
-
-# Initialize the BullMQ Queue using your existing Upstash Redis
-UPSTASH_REDIS_URL = os.environ.get("UPSTASH_REDIS_URL")
-reminder_queue = Queue("reminders", UPSTASH_REDIS_URL)
+from reminder import fetch_due_reminders
 
 @app.post("/webhooks/cron/reminders")
 async def process_reminders(authorization: str = Header(None)):
     """
     Supabase pings this endpoint every minute. 
-    It finds due alarms and pushes them to BullMQ.
+    It fetches due alarms and injects them into the MAIN whatsapp_queue.
     """
     CRON_SECRET = os.environ.get("CRON_SECRET")
     
-    # 1. Security Check: Reject unauthorized pings
+    # 1. Security Check
     if authorization != f"Bearer {CRON_SECRET}":
         raise HTTPException(status_code=401, detail="Unauthorized Cron Trigger")
     
     print("⏰ CRON TRIGGERED: Checking for due medical reminders...")
     
-    # 2. Connect to Supabase
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY")
-    
-    if not supabase_url or not supabase_key:
-        print("⚠️ Supabase keys missing. Cannot check reminders.")
-        return {"status": "error", "message": "DB keys missing"}
-        
-    supabase_client: Client = create_client(supabase_url, supabase_key)
-    
-    # 3. Fetch active reminders (For now, we fetch all active ones to test the pipeline)
-    # In a full production setup, we would parse the exact cron_expression time here
-    try:
-        active_reminders = supabase_client.table("reminders").select("*").eq("is_active", True).execute()
-        reminders_list = active_reminders.data or []
-    except Exception as e:
-        print(f"❌ DB Fetch Error: {e}")
-        return {"status": "error"}
-
+    # 2. Use our modular function to get the data
+    reminders_list = fetch_due_reminders()
     queued_count = 0
     
-    # 4. Push them into the BullMQ Redis Queue
+    # 3. Inject them into the main Redis queue with a special flag
     for reminder in reminders_list:
-        await reminder_queue.add(
-            f"reminder_{reminder['id']}",
-            {
-                "patient_id": reminder["patient_id"],
-                "reminder_id": reminder["id"],
-                "medication": reminder["item_name"],
-                "type": reminder["reminder_type"]
-            },
-            {
-                "delay": 0,  
-                "attempts": 3,
-                "backoff": {"type": "exponential", "delay": 60000}
-            }
-        )
+        # Create a custom payload that mimics a WhatsApp message but includes our secret flag
+        system_payload = {
+            "is_system_reminder": True,  # <--- The secret flag!
+            "patient_id": reminder["patient_id"],
+            "medication": reminder["item_name"],
+            "type": reminder["reminder_type"]
+        }
+        
+        # Left Push into the exact same queue user messages go into
+        redis_client.lpush("urgent_reminders", json.dumps(system_payload))
         queued_count += 1
-        print(f"📥 Queued {reminder['reminder_type']} reminder for {reminder['patient_id']}")
+        print(f"📥 Piggybacked {reminder['reminder_type']} reminder for {reminder['patient_id']} into main queue.")
     
     return {"status": "success", "queued": queued_count}
 

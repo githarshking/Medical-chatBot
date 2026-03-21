@@ -9,7 +9,7 @@ from chatBot.state import AgentState
 from chatBot.nodes import (
     extract_medical_profile, retrieve_clinical_data, generate_whatsapp_response,
     triage_classifier_node, emergency_response_node, triage_reasoner_node,
-    clinic_finder_node, memory_manager_node
+    clinic_finder_node, memory_manager_node, reminder_agent_node
 )
 
 def route_start(state: AgentState):
@@ -28,6 +28,8 @@ def route_triage(state: AgentState):
         return "emergency_response"
     elif route == "TRIAGE":
         return "triage_reasoner"
+    elif route == "REMINDER":          
+        return "reminder_agent"        
     else:
         # Fan-out: Run RAG and Profile extraction simultaneously
         return ["profile_extractor", "clinical_retriever"]
@@ -46,6 +48,7 @@ def build_arogya_mitra_graph():
     workflow.add_node("clinical_retriever", retrieve_clinical_data)
     workflow.add_node("response_generator", generate_whatsapp_response)
     workflow.add_node("clinic_finder", clinic_finder_node)
+    workflow.add_node("reminder_agent", reminder_agent_node) # <--- ADDED THIS
     workflow.add_node("memory_manager", memory_manager_node) # <-- Add it here
 
     # 2. START Routing (Fork at the very beginning)
@@ -55,7 +58,7 @@ def build_arogya_mitra_graph():
     workflow.add_conditional_edges(
         "triage_classifier",
         route_triage,
-        ["emergency_response", "triage_reasoner", "profile_extractor", "clinical_retriever"]
+        ["emergency_response", "triage_reasoner", "profile_extractor", "clinical_retriever", "reminder_agent"]
     )
 
     # 2. RAG Path merges at the generator
@@ -67,6 +70,7 @@ def build_arogya_mitra_graph():
     workflow.add_edge("emergency_response", "memory_manager")
     workflow.add_edge("triage_reasoner", "memory_manager")
     workflow.add_edge("clinic_finder", "memory_manager")
+    workflow.add_edge("reminder_agent", "memory_manager") # <--- ADDED THIS
     
     # 4. The Manager cleans up, and then ends the graph
     workflow.add_edge("memory_manager", END)

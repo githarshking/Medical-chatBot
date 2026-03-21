@@ -157,12 +157,29 @@ def process_voice_note(media_id):
             return None
 
 
+from reminder import format_reminder_message
+
 def process_whatsapp_message(payload):
     """
-    Unpacks the WhatsApp JSON, runs the AI, and gets the reply.
+    Unpacks the JSON, checks if it's a user message or a system reminder, 
+    and processes it accordingly.
     """
     try:
-        # 1. Meta's WhatsApp payloads are deeply nested. We have to dig to find the text.
+        # ---------------------------------------------------------
+        # NEW LOGIC: Intercept System Reminders!
+        # ---------------------------------------------------------
+        if payload.get("is_system_reminder"):
+            phone_number = payload.get("patient_id")
+            medication = payload.get("medication")
+            print(f"\n⏰ Main Worker intercepted a system reminder for {phone_number}: {medication}")
+            
+            # Format and send using the existing healthy function
+            message_body = format_reminder_message(medication)
+            send_whatsapp_reply(phone_number, message_body)
+            return  # Stop here! Do not send this to LangGraph!
+        # ---------------------------------------------------------
+
+        # If it's not a reminder, process it as a normal Meta payload
         entry = payload['entry'][0]
         changes = entry['changes'][0]['value']
 
@@ -220,7 +237,12 @@ def process_whatsapp_message(payload):
             print(f"\n✅ AI Reply Ready for {user_phone}:\n{final_reply}")
             
             # 3. Push this reply back to Meta API using requests
-            send_whatsapp_reply(user_phone, final_reply)
+            try:
+                send_whatsapp_reply(user_phone, final_reply)
+            except Exception as network_error:
+                print(f"⚠️ Meta API failed! Throwing message back into queue for retry...")
+                # Lpush puts it at the FRONT of the queue to try again immediately
+                redis_client.lpush("whatsapp_queue", json.dumps(payload))
             
     except KeyError as e:
         print(f"⚠️ Ignored non-text payload or missing key: {e}")
@@ -236,7 +258,8 @@ def start_worker():
         try:
             # brpop is brilliant: It "Blocks" (pauses) the script until a message arrives.
             # This means it uses absolutely 0% CPU while waiting for someone to text you!
-            queue_name, message_data = redis_client.brpop("whatsapp_queue", timeout=0)
+            # Redis will check urgent_reminders FIRST. If empty, it checks whatsapp_queue.
+            queue_name, message_data = redis_client.brpop(["urgent_reminders", "whatsapp_queue"], timeout=0)
             
             # Decode the JSON string back into a Python dictionary
             payload = json.loads(message_data.decode("utf-8"))
