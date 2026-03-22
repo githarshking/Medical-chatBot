@@ -91,28 +91,29 @@ async def process_reminders(authorization: str = Header(None)):
     if authorization != f"Bearer {CRON_SECRET}":
         raise HTTPException(status_code=401, detail="Unauthorized Cron Trigger")
     
-    if due_reminders:
-        print(f"⏰ CRON: Found {len(due_reminders)} medical reminders to send right now!")
-    
-    # 2. Use our modular function to get the data
-    reminders_list = fetch_due_reminders()
+    # 1. FIRST, define the variable by fetching from the database
+    due_reminders = fetch_due_reminders()
     queued_count = 0
     
-    # 3. Inject them into the main Redis queue with a special flag
-    for reminder in reminders_list:
-        # Create a custom payload that mimics a WhatsApp message but includes our secret flag
-        system_payload = {
-            "is_system_reminder": True,  # <--- The secret flag!
-            "patient_id": reminder["patient_id"],
-            "medication": reminder["item_name"],
-            "type": reminder["reminder_type"]
-        }
+    # 2. SECOND, check if the variable has anything in it
+    if due_reminders:
+        print(f"⏰ CRON: Found {len(due_reminders)} medical reminders to send right now!")
         
-        # Left Push into the exact same queue user messages go into
-        redis_client.lpush("urgent_reminders", json.dumps(system_payload))
-        queued_count += 1
-        print(f"📥 Piggybacked {reminder['reminder_type']} reminder for {reminder['patient_id']} into main queue.")
-    
+        # 3. THIRD, push them to the Redis queue
+        for reminder in due_reminders:
+            # Create a custom payload that mimics a WhatsApp message but includes our secret flag
+            system_payload = {
+                "is_system_reminder": True,  # <--- The secret flag!
+                "patient_id": reminder["patient_id"],
+                "medication": reminder["item_name"],
+                "type": reminder["reminder_type"]
+            }
+            
+            # Left Push into the exact same queue user messages go into
+            redis_client.lpush("urgent_reminders", json.dumps(system_payload))
+            queued_count += 1
+            print(f"📥 Piggybacked {reminder['reminder_type']} reminder for {reminder['patient_id']} into main queue.")
+            
     return {"status": "success", "queued": queued_count}
 
 if __name__ == "__main__":
