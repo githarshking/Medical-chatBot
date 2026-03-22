@@ -62,8 +62,8 @@ class ProfileExtraction(BaseModel):
     gender: Optional[str] = Field(default=None, description="The user's gender.")
     weight: Optional[str] = Field(default=None, description="The user's weight, including units (e.g., '70kg' or '150lbs').")
     height: Optional[str] = Field(default=None, description="The user's height, including units (e.g., '5ft 10in' or '175cm').")
-    known_conditions: List[str] = Field(default_factory=list, description="Medical conditions or diseases.")
-    current_medications: List[str] = Field(default_factory=list, description="Current medications.")
+    known_conditions: Optional[List[str]] = Field(default_factory=list, description="Medical conditions or diseases.")
+    current_medications: Optional[List[str]] = Field(default_factory=list, description="Current medications.")
 
 # 2. THE UPGRADED EXTRACTOR
 def extract_medical_profile(state: AgentState):
@@ -230,7 +230,7 @@ class TriageClassification(BaseModel):
     is_triage_request: bool
     esi_level: int = Field(description="1 to 5, where 1 is immediate life-threatening emergency")
     critical_red_flags: List[str] = Field(default_factory=list)
-    route: Literal["EMERGENCY", "TRIAGE", "GENERAL", "REMINDER"] = Field(description="Strict routing instruction")
+    route: Literal["EMERGENCY", "TRIAGE", "GENERAL", "REMINDER", "ONBOARDING"] = Field(description="Strict routing instruction")
     chief_complaint: str
 
 def triage_classifier_node(state: AgentState):
@@ -247,26 +247,32 @@ def triage_classifier_node(state: AgentState):
     print(f"🌍 Voted Language Code: {lang_code}")
     
     # =================================================================
-    # 🚀 THE HARD BYPASS: Skip the LLM completely for Reminder Commands!
+    # 🚀 THE HARD BYPASS: Reminders & Greetings
     # =================================================================
-    clean_msg = last_message.lower()
-    reminder_keywords = ["remind", "reminder", "taken", "missed", "done", "update", "change", "cancel", "stop", "set"]
+    clean_msg = last_message.lower().strip()
+    words = clean_msg.split()
     
+    # 1. REMINDER BYPASS
+    reminder_keywords = ["remind", "reminder", "taken", "missed", "done", "update", "change", "cancel", "stop", "set", "list"]
     if any(word in clean_msg for word in reminder_keywords):
-        print("🛡️ HARD BYPASS: Keyword detected! Routing straight to Reminder Agent.")
+        print("🛡️ HARD BYPASS: Routing straight to Reminder Agent.")
         return {
-            "triage_classification": {
-                "route": "REMINDER",
-                "esi_level": 5,
-                "chief_complaint": "Medication Management",
-                "is_triage_request": False,
-                "critical_red_flags": []
-            },
+            "triage_classification": {"route": "REMINDER", "esi_level": 5, "chief_complaint": "Medications", "is_triage_request": False, "critical_red_flags": []},
+            "detected_language": lang_code
+        }
+        
+    # 2. GREETING / ONBOARDING BYPASS (The Magic Fix)
+    greeting_keywords = ["hi", "hello", "hey", "help", "start", "menu"]
+    # If the message is 4 words or less AND contains a greeting, it's a new user!
+    if len(words) <= 4 and any(word in words for word in greeting_keywords):
+        print("🛡️ HARD BYPASS: Short greeting detected! Routing to Onboarding Menu.")
+        return {
+            "triage_classification": {"route": "ONBOARDING", "esi_level": 5, "chief_complaint": "Onboarding", "is_triage_request": False, "critical_red_flags": []},
             "detected_language": lang_code
         }
     # =================================================================
 
-    # 2. If no keywords are found, let the LLM handle Triage vs General
+    # 3. If no keywords are found, let the LLM handle Triage vs General
     llm = get_fast_llm() 
     structured_llm = llm.with_structured_output(TriageClassification)
     
@@ -281,9 +287,18 @@ def triage_classifier_node(state: AgentState):
     RECENT CHAT HISTORY:
     {history_text}
     
-    RULE 1: IF the message contains severe medical symptoms (chest pain, stroke, bleeding) -> YOU MUST OUTPUT route="EMERGENCY" and esi_level=1.
-    RULE 2: IF the message contains any other medical symptoms (headache, fever, etc) -> YOU MUST OUTPUT route="TRIAGE".
-    RULE 3: IF it is a greeting ("hi"), a general question, or anything else -> YOU MUST OUTPUT route="GENERAL".
+    STEP 1: Check for critical red flags in the LATEST message.
+    STEP 2: Classify ESI Level using EXACTLY these rules:
+    - ESI 1 (Resuscitation): Cardiac arrest, severe trauma, unresponsive.
+    - ESI 2 (Emergent): Chest pain, stroke signs, severe difficulty breathing.
+    - ESI 3 (Urgent): Severe abdominal pain, fractures.
+    - ESI 4 (Less Urgent): Mild headache, sore throat, minor cuts, fever.
+    - ESI 5 (Non-Urgent): Prescription refills, general questions, greetings.
+    STEP 3: Determine Route:
+    - "EMERGENCY": ONLY if ESI 1 or ESI 2 with critical red flags.
+    - "TRIAGE": If the user is reporting ANY of their own symptoms (ESI 2-4).
+    - "ONBOARDING": If the message is a pure greeting or asking for help with the bot.
+    - "GENERAL": If it is a general medical question (e.g., "What is a fever?").
     
     LATEST MESSAGE: "{last_message}"
     """
@@ -372,7 +387,7 @@ def memory_manager_node(state: AgentState):
     return {"messages": []}
 
 class ReminderDetails(BaseModel):
-    intent: Literal["SET", "CANCEL", "INCOMPLETE", "LOG_MEDICATION", "GENERAL_CHAT"] = Field(description="The user's core intent regarding medications.")
+    intent: Literal["SET", "CANCEL", "INCOMPLETE", "LOG_MEDICATION", "GENERAL_CHAT", "LIST"] = Field(description="The user's core intent regarding medications.")
     medicine_name: Optional[str] = Field(default="Unknown Medication", description="The name of the medicine.")
     time_24h: Optional[str] = Field(default=None, description="The daily reminder time in strict 24-hour HH:MM format (e.g., '20:00' for 8 PM).")
     log_status: Optional[str] = Field(default=None, description="'Taken' or 'Missed' if the user is logging their medication.")
@@ -398,8 +413,8 @@ def reminder_agent_node(state: AgentState):
     current_time = datetime.now(ist_timezone)
     current_time_str = current_time.strftime("%I:%M %p")
     
-    # Mini-transcript for context
-    recent_history = messages[-3:]
+    # Mini-transcript for context (expanded window to prevent "Taken" amnesia)
+    recent_history = messages[-6:]
     history_text = "\n".join([f"{'Patient' if m.type == 'human' else 'AI'}: {m.content}" for m in recent_history])
     
     prompt = f"""You are the Arogya Mitra Reminder Specialist.
@@ -418,6 +433,7 @@ def reminder_agent_node(state: AgentState):
        - Set 'log_status' to "Taken" or "Missed".
     3. If they are just chatting generally about reminders, or if you CANNOT figure out the medicine name from the context, set intent to "INCOMPLETE".
     4. CANCELLING: If the user wants to cancel, stop, or deactivate a reminder, set intent to "CANCEL" and extract the 'medicine_name'.
+    5. LISTING: If the user asks to see, check, or list their active reminders, set intent to "LIST".
     """
     details = structured_llm.invoke(prompt)
     
@@ -485,6 +501,28 @@ What would you like to do? 🤔"""
             except Exception as e:
                 print(f"❌ DB Error during cancellation: {e}")
 
+        # --- TOOL 4: LISTING ACTIVE REMINDERS ---
+        elif details.intent == "LIST":
+            print(f"🛠️ TOOL CALL: Fetching active reminders for {user_phone}")
+            try:
+                response = supabase_client.table("reminders").select("*") \
+                    .eq("patient_id", user_phone) \
+                    .eq("is_active", True) \
+                    .execute()
+                active_reminders = response.data or []
+                
+                if active_reminders:
+                    reminder_list = "🔔 *Your Active Reminders:*\n\n"
+                    for i, r in enumerate(active_reminders, 1):
+                        reminder_list += f"{i}. 💊 *{r.get('item_name', 'Unknown')}* at ⏰ *{r.get('cron_expression', 'N/A')}*\n"
+                    reminder_list += "\nWant to cancel any of these? Just say *'Cancel [medicine name]'*."
+                    details.reply_to_user = reminder_list
+                else:
+                    details.reply_to_user = "You don't have any active reminders right now. Want to set one? Just say *'Remind me to take [medicine] at [time]'*."
+            except Exception as e:
+                print(f"❌ DB Error fetching reminders: {e}")
+                details.reply_to_user = "Sorry, I couldn't fetch your reminders right now. Please try again."
+
     # --- 🛡️ THE TEMPLATE TRIGGER ---
     if details.intent in ["GENERAL_CHAT", "INCOMPLETE"]:
         # If they just said "reminders" or didn't give enough info, 
@@ -493,3 +531,31 @@ What would you like to do? 🤔"""
              details.reply_to_user = help_template
 
     return {"messages": [AIMessage(content=details.reply_to_user)]}
+
+def onboarding_node(state: AgentState):
+    """
+    NODE: The Welcome Menu.
+    Triggers for first-time users or short greetings.
+    """
+    print("--- NODE: Onboarding / Welcome Menu ---")
+    
+    welcome_template = """👋 *Welcome to Arogya Mitra!* 🏥
+Your AI Personal Health Assistant.
+
+I am here to make managing your health easy and fast. Here is what I can do for you:
+
+🩺 *1. Instant Health Advice & Triage*
+Tell me your symptoms, and I will guide you.
+🗣️ _"I have a headache and mild fever."_
+
+💊 *2. Smart Medication Reminders*
+Never miss a dose. I can schedule and track your pills.
+🗣️ _"Remind me to take Dolo 650 daily at 8 PM."_
+🗣️ _"What are my active reminders?"_
+
+📍 *3. Find Nearby Hospitals*
+Send me your *WhatsApp Location Pin* (📎 -> Location), and I will find the closest clinics instantly!
+
+To get started, simply tell me how you are feeling today or ask me to set a reminder!"""
+
+    return {"messages": [AIMessage(content=welcome_template)]}
