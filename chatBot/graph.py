@@ -28,9 +28,9 @@ def route_triage(state: AgentState):
         return "emergency_response"
     elif route == "TRIAGE":
         return "triage_reasoner"
-    elif route == "REMINDER":          
-        return "reminder_agent"        
-    elif route == "ONBOARDING":
+    elif route == "REMINDER":
+        return "reminder_agent"
+    elif route in ["WELCOME", "MANUAL"]:
         return "onboarding_node"
     else:
         # Fan-out: Run RAG and Profile extraction simultaneously

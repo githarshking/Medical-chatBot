@@ -247,7 +247,7 @@ def triage_classifier_node(state: AgentState):
     print(f"🌍 Voted Language Code: {lang_code}")
     
     # =================================================================
-    # 🚀 THE HARD BYPASS: Reminders & Greetings
+    # 🚀 THE HARD BYPASS: Reminders, Manuals & Greetings
     # =================================================================
     clean_msg = last_message.lower().strip()
     words = clean_msg.split()
@@ -261,18 +261,36 @@ def triage_classifier_node(state: AgentState):
             "detected_language": lang_code
         }
         
-    # 2. GREETING / ONBOARDING BYPASS (The Magic Fix)
-    greeting_keywords = ["hi", "hello", "hey", "help", "start", "menu"]
-    # If the message is 4 words or less AND contains a greeting, it's a new user!
-    if len(words) <= 4 and any(word in words for word in greeting_keywords):
-        print("🛡️ HARD BYPASS: Short greeting detected! Routing to Onboarding Menu.")
+    # 2. MANUAL / HELP BYPASS
+    manual_keywords = ["manual", "help", "how to use", "guide", "instructions"]
+    if any(word in clean_msg for word in manual_keywords) and len(words) <= 6:
+        print("🛡️ HARD BYPASS: Routing to Manual Menu.")
         return {
-            "triage_classification": {"route": "ONBOARDING", "esi_level": 5, "chief_complaint": "Onboarding", "is_triage_request": False, "critical_red_flags": []},
+            "triage_classification": {"route": "MANUAL", "esi_level": 5, "chief_complaint": "Manual", "is_triage_request": False, "critical_red_flags": []},
+            "detected_language": lang_code
+        }
+
+    # 3. SHORT GREETING BYPASS
+    greeting_keywords = [
+        # Standard English
+        "hi", "hello", "hey", "start", "menu", "greetings", "bot", "arogya",
+        # Common WhatsApp Typos & Slang
+        "hii", "hiii", "heyy", "heya", "hlo", "helo", "hallo", "hiya", "yo",
+        # Time-based (Catches "Good morning", "morning", etc.)
+        "morning", "afternoon", "evening",
+        # Cultural Greetings
+        "namaste", "namaskar", "namaskaram", "pranam", "ram"
+    ]
+    # 🛡️ FIX: Only trigger if the message is 3 words or less (e.g., "Hi", "Hello there")
+    if len(words) <= 3 and any(word in words for word in greeting_keywords):
+        print("🛡️ HARD BYPASS: Short greeting detected! Routing to Welcome Menu.")
+        return {
+            "triage_classification": {"route": "WELCOME", "esi_level": 5, "chief_complaint": "Greeting", "is_triage_request": False, "critical_red_flags": []},
             "detected_language": lang_code
         }
     # =================================================================
 
-    # 3. If no keywords are found, let the LLM handle Triage vs General
+    # If it passed all bypasses, it's a real medical query. Give it to the LLM.
     llm = get_fast_llm() 
     structured_llm = llm.with_structured_output(TriageClassification)
     
@@ -282,23 +300,15 @@ def triage_classifier_node(state: AgentState):
         role = "Patient" if m.type == "human" else "AI"
         history_text += f"{role}: {m.content}\n"
     
+    # 🛡️ FIX: Removed the ONBOARDING rule completely so the LLM cannot hallucinate it!
     prompt = f"""You are a strict medical routing system. Read the LATEST message below.
     
     RECENT CHAT HISTORY:
     {history_text}
     
-    STEP 1: Check for critical red flags in the LATEST message.
-    STEP 2: Classify ESI Level using EXACTLY these rules:
-    - ESI 1 (Resuscitation): Cardiac arrest, severe trauma, unresponsive.
-    - ESI 2 (Emergent): Chest pain, stroke signs, severe difficulty breathing.
-    - ESI 3 (Urgent): Severe abdominal pain, fractures.
-    - ESI 4 (Less Urgent): Mild headache, sore throat, minor cuts, fever.
-    - ESI 5 (Non-Urgent): Prescription refills, general questions, greetings.
-    STEP 3: Determine Route:
-    - "EMERGENCY": ONLY if ESI 1 or ESI 2 with critical red flags.
-    - "TRIAGE": If the user is reporting ANY of their own symptoms (ESI 2-4).
-    - "ONBOARDING": If the message is a pure greeting or asking for help with the bot.
-    - "GENERAL": If it is a general medical question (e.g., "What is a fever?").
+    RULE 1: IF the message contains severe medical symptoms (chest pain, stroke, severe bleeding) -> YOU MUST OUTPUT route="EMERGENCY" and esi_level=1.
+    RULE 2: IF the message contains any other medical symptoms (headache, fever, not feeling well, fear, anxiety, etc) -> YOU MUST OUTPUT route="TRIAGE".
+    RULE 3: IF it is a general medical question (e.g., "What is a fever?") or general chat -> YOU MUST OUTPUT route="GENERAL".
     
     LATEST MESSAGE: "{last_message}"
     """
@@ -534,28 +544,53 @@ What would you like to do? 🤔"""
 
 def onboarding_node(state: AgentState):
     """
-    NODE: The Welcome Menu.
-    Triggers for first-time users or short greetings.
+    NODE: The Welcome & Manual Menu.
     """
     print("--- NODE: Onboarding / Welcome Menu ---")
     
-    welcome_template = """👋 *Welcome to Arogya Mitra!* 🏥
-Your AI Personal Health Assistant.
+    route = state.get("triage_classification", {}).get("route", "WELCOME")
+    
+    welcome_template = """👋 Welcome to Arogya Mitra! 🏥✨  
+*Your Personal AI Health Companion* I'm here 24/7 to keep you healthy, remind you of meds, and connect you to help – all personalized to *your* medical history. Let's make health simple!
 
-I am here to make managing your health easy and fast. Here is what I can do for you:
+### 🌟 What I Can Do For You
+- *🩺 General Medical Queries & Smart Triage* Ask anything! Get advice, symptom checks, or urgency guidance.  
+  Try: "I have chest pain and shortness of breath."
 
-🩺 *1. Instant Health Advice & Triage*
-Tell me your symptoms, and I will guide you.
-🗣️ _"I have a headache and mild fever."_
+- *💊 Pill & Medical Reminders* Set custom schedules – I track and notify you.  
+  Try: "Remind me to take BP tablet at 8 AM daily." or "List my reminders."
 
-💊 *2. Smart Medication Reminders*
-Never miss a dose. I can schedule and track your pills.
-🗣️ _"Remind me to take Dolo 650 daily at 8 PM."_
-🗣️ _"What are my active reminders?"_
+- *🗣️ Voice Messages* Just send a voice note – I'll listen, understand, and reply instantly!  
 
-📍 *3. Find Nearby Hospitals*
-Send me your *WhatsApp Location Pin* (📎 -> Location), and I will find the closest clinics instantly!
+- *📍 Nearest Hospital Finder* Share your location pin – get top hospitals, clinics, and directions nearby.  
 
-To get started, simply tell me how you are feeling today or ask me to set a reminder!"""
+To get started, simply tell me how you are feeling today or ask me to set a reminder!
 
-    return {"messages": [AIMessage(content=welcome_template)]}
+*(Note: To get the full User Manual, just type "Manual" or "Help")*"""
+
+    manual_template = """### 🚀 Quick Start Manual – How to Use Me
+
+1. *Personalize Me First* (One-time):  
+   "Hi, update my profile: Name: [Your Name], Age: [Age], Conditions: [e.g., hypertension], Meds: [list]."  
+   I'll confirm & remember!
+
+2. *Ask Health Questions*:  
+   Type or voice: "What's causing my fatigue?" or "Triage my stomach pain."
+
+3. *Set Reminders*:  
+   "Remind me insulin at 9 AM & 9 PM."  
+   Check: "Show reminders." | Stop: "Cancel BP reminder."
+
+4. *Find Hospitals*:  
+   Send 📍 location > I'll reply with top options and directions.
+
+5. *Voice Mode*: Tap the mic and speak naturally – works for queries, reminders, everything!
+
+Pro Tip: Questions? Just ask!
+
+*Ready? Tell me how you're feeling today or set your first reminder! 😊* #StayHealthy"""
+
+    # Choose which template to send based on the route
+    reply = manual_template if route == "MANUAL" else welcome_template
+
+    return {"messages": [AIMessage(content=reply)]}
