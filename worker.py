@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import concurrent.futures
 import redis
 import sys
 import requests
@@ -252,19 +253,24 @@ def process_whatsapp_message(payload):
 def start_worker():
     """
     The infinite loop that listens to the Redis queue.
+    Now upgraded with Threaded Concurrency to prevent freezing!
     """
     print("\n👷 Arogya Mitra Worker started. Listening to 'whatsapp_queue'...")
+    
+    # 2. Create a pool of 20 background workers. 
+    # This means you can process 20 WhatsApp messages at the exact same time!
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=20)
+    
     while True:
         try:
-            # brpop is brilliant: It "Blocks" (pauses) the script until a message arrives.
-            # This means it uses absolutely 0% CPU while waiting for someone to text you!
-            # Redis will check urgent_reminders FIRST. If empty, it checks whatsapp_queue.
+            # Grab the message from the queue
             queue_name, message_data = redis_client.brpop(["urgent_reminders", "whatsapp_queue"], timeout=0)
-            
-            # Decode the JSON string back into a Python dictionary
             payload = json.loads(message_data.decode("utf-8"))
             
-            process_whatsapp_message(payload)
+            # 3. 🚀 FIRE AND FORGET!
+            # Instead of waiting for process_whatsapp_message to finish, 
+            # we throw it to a background thread and immediately loop again!
+            executor.submit(process_whatsapp_message, payload)
             
         except Exception as e:
             print(f"❌ Worker Connection Error: {e}")

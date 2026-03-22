@@ -6,12 +6,54 @@ from database.vector_store import get_vector_store
 from chatBot.state import AgentState
 import json
 from langdetect import detect
+from collections import Counter
 from chatBot.tools import fetch_nearby_hospitals
 import os
 from dotenv import load_dotenv
 load_dotenv()
 
 from supabase import create_client, Client
+
+def detect_language_robust(text: str) -> str:
+    """
+    Custom language detector: Votes on the first 10 words.
+    Requires 5+ votes for a non-English language to win.
+    """
+    clean_text = text.strip().lower()
+    words = clean_text.split()
+    
+    # 🛡️ SAFETY NET: If the message is 3 words or less (e.g., "taken", "yes I did"), 
+    # it is impossible to get 5 votes. Instantly default to English.
+    if len(words) < 4:
+        return "en"
+        
+    # Grab up to the first 10 words for the election
+    target_words = words[:10]
+    detected_langs = []
+    
+    # Let each word cast a vote
+    for word in target_words:
+        # Ignore tiny words like "a" or "is" which confuse the detector
+        if len(word) > 2:
+            try:
+                lang = detect(word)
+                detected_langs.append(lang)
+            except Exception:
+                continue
+                
+    # Count the votes
+    if not detected_langs:
+        return "en"
+        
+    vote_counts = Counter(detected_langs)
+    top_lang, top_count = vote_counts.most_common(1)[0]
+    
+    # 🏆 THE WINNING CONDITION: 
+    # The top language must get at least 5 votes to override English.
+    if top_count >= 5:
+        return top_lang
+        
+    return "en"
 
 # 1. THE UPGRADED SCHEMA
 class ProfileExtraction(BaseModel):
@@ -194,56 +236,67 @@ class TriageClassification(BaseModel):
 def triage_classifier_node(state: AgentState):
     """
     AGENT 1: Fast Triage Classifier. 
-    Single LLM call to detect emergencies and determine the route.
     """
     print("--- NODE: Triage Classifier (Agent 1) ---")
-    llm = get_fast_llm() # <--- CHANGED THIS LINE!
+    
+    messages = state.get("messages", [])
+    last_message = messages[-1].content
+    
+    # 1. Detect Language
+    lang_code = detect_language_robust(last_message)
+    print(f"🌍 Voted Language Code: {lang_code}")
+    
+    # =================================================================
+    # 🚀 THE HARD BYPASS: Skip the LLM completely for Reminder Commands!
+    # =================================================================
+    clean_msg = last_message.lower()
+    reminder_keywords = ["remind", "reminder", "taken", "missed", "done", "update", "change", "cancel", "stop", "set"]
+    
+    if any(word in clean_msg for word in reminder_keywords):
+        print("🛡️ HARD BYPASS: Keyword detected! Routing straight to Reminder Agent.")
+        return {
+            "triage_classification": {
+                "route": "REMINDER",
+                "esi_level": 5,
+                "chief_complaint": "Medication Management",
+                "is_triage_request": False,
+                "critical_red_flags": []
+            },
+            "detected_language": lang_code
+        }
+    # =================================================================
+
+    # 2. If no keywords are found, let the LLM handle Triage vs General
+    llm = get_fast_llm() 
     structured_llm = llm.with_structured_output(TriageClassification)
     
-    last_message = state["messages"][-1].content
+    recent_history = messages[-3:]
+    history_text = ""
+    for m in recent_history:
+        role = "Patient" if m.type == "human" else "AI"
+        history_text += f"{role}: {m.content}\n"
     
-    # --- DETECT LANGUAGE INSTANTLY ---
-    clean_msg = last_message.strip().lower()
-    try:
-        # If it's 3 words or less (e.g., "Hii", "Hello", "Reply in English"), default to English
-        if len(clean_msg.split()) <= 3:
-            lang_code = "en"
-        else:
-            lang_code = detect(last_message)
-    except Exception:
-        lang_code = "en" # Fallback
-        
-    print(f"🌍 Detected Language Code: {lang_code}")
-    # --------------------------------------
+    prompt = f"""You are a strict medical routing system. Read the LATEST message below.
     
-    prompt = f"""You are a medical triage classifier. Analyze the user's message.
-    STEP 1: Check for critical red flags (chest pain, stroke signs, severe bleeding).
-    STEP 2: Classify ESI Level (1-Resuscitation, 2-Emergent, 3-Urgent, 4-Less Urgent, 5-Non-Urgent).
-    STEP 3: Determine Route: 
-    - "EMERGENCY": ONLY if ESI 1 or critical red flags are present.
-    - "TRIAGE": If the user is reporting ANY of their own symptoms.
-    - "REMINDER": If the user is asking to set, cancel, or manage medication reminders.
-    - "GENERAL": If the user is asking general questions, greeting you ("hi", "hello"), or giving system commands ("reply in english").
+    RECENT CHAT HISTORY:
+    {history_text}
     
-    CRITICAL ESCAPE HATCH: If the user is just saying hello, testing the bot, or giving a command, YOU MUST set route to "GENERAL", esi_level to 5, and chief_complaint to "None". DO NOT hallucinate or make up symptoms!
+    RULE 1: IF the message contains severe medical symptoms (chest pain, stroke, bleeding) -> YOU MUST OUTPUT route="EMERGENCY" and esi_level=1.
+    RULE 2: IF the message contains any other medical symptoms (headache, fever, etc) -> YOU MUST OUTPUT route="TRIAGE".
+    RULE 3: IF it is a greeting ("hi"), a general question, or anything else -> YOU MUST OUTPUT route="GENERAL".
     
-    CRITICAL JSON INSTRUCTIONS:
-    - `esi_level` MUST be a raw integer (e.g., 5).
-    - `is_triage_request` MUST be a raw boolean (true/false).
-    
-    User Message: {last_message}
+    LATEST MESSAGE: "{last_message}"
     """
-
     
     try:
         classification = structured_llm.invoke(prompt)
         classification_dict = classification.model_dump()
     except Exception as e:
-        print(f"Classifier error, defaulting to GENERAL: {e}")
-        classification_dict = {"route": "GENERAL", "esi_level": 5, "chief_complaint": "Unknown"}
+        print(f"Classifier error: {e}")
+        classification_dict = {"route": "GENERAL", "esi_level": 5, "chief_complaint": "Unknown", "is_triage_request": False, "critical_red_flags": []}
         
     print(f"🩺 Triage Decision: {classification_dict['route']} (ESI: {classification_dict['esi_level']})")
-    # Make sure to return the detected_language so it saves to the state!
+    
     return {"triage_classification": classification_dict, "detected_language": lang_code}
 
 def emergency_response_node(state: AgentState):
@@ -319,9 +372,10 @@ def memory_manager_node(state: AgentState):
     return {"messages": []}
 
 class ReminderDetails(BaseModel):
-    intent: Literal["SET", "CANCEL", "INCOMPLETE"] = Field(description="Does the user want to set or cancel a reminder? If details are missing, choose INCOMPLETE.")
-    medicine_name: Optional[str] = Field(default=None, description="The name of the medicine.")
+    intent: Literal["SET", "CANCEL", "INCOMPLETE", "LOG_MEDICATION", "GENERAL_CHAT"] = Field(description="The user's core intent regarding medications.")
+    medicine_name: Optional[str] = Field(default="Unknown Medication", description="The name of the medicine.")
     time_24h: Optional[str] = Field(default=None, description="The daily reminder time in strict 24-hour HH:MM format (e.g., '20:00' for 8 PM).")
+    log_status: Optional[str] = Field(default=None, description="'Taken' or 'Missed' if the user is logging their medication.")
     reply_to_user: str = Field(description="The conversational reply to send to the user.")
 
 from datetime import datetime
@@ -329,65 +383,99 @@ import pytz  # Make sure 'pytz' is in your requirements.txt!
 
 def reminder_agent_node(state: AgentState):
     """
-    AGENT 3: The Reminder Specialist.
-    Calculates exact 24-hour times and interacts with Supabase.
+    AGENT 3: The Reminder & Logging Specialist.
+    Now handles setting daily reminders AND logging patient adherence!
     """
     print("--- NODE: Reminder Agent (Agent 3) ---")
     llm = get_fast_llm()
     structured_llm = llm.with_structured_output(ReminderDetails)
     
-    last_message = state["messages"][-1].content
+    messages = state.get("messages", [])
+    last_message = messages[-1].content
     user_phone = state.get("user_id")
     
-    # ⏰ Grab the current time in Bengaluru/India so the AI can do math!
     ist_timezone = pytz.timezone('Asia/Kolkata')
     current_time = datetime.now(ist_timezone)
     current_time_str = current_time.strftime("%I:%M %p")
     
+    # Mini-transcript for context
+    recent_history = messages[-3:]
+    history_text = "\n".join([f"{'Patient' if m.type == 'human' else 'AI'}: {m.content}" for m in recent_history])
+    
     prompt = f"""You are the Arogya Mitra Reminder Specialist.
-    Your ONLY job is to help the user set or cancel daily medication reminders.
+    Your job is to set daily medication reminders OR log when a patient takes/misses their medicine.
     
     CURRENT CLOCK TIME (IST): {current_time_str}
     
-    User Message: "{last_message}"
+    RECENT CHAT CONTEXT:
+    {history_text}
     
     RULES:
-    1. To SET a reminder, you MUST have the 'medicine_name'.
-    2. You MUST convert their requested time into a strict 24-hour 'time_24h' format (HH:MM). 
-       - Example: "8 PM" -> "20:00". "9:30 AM" -> "09:30".
-       - If they say "in 2 hours", look at the CURRENT CLOCK TIME, do the math, and output the HH:MM.
-    3. If either medicine or time is missing, set intent to "INCOMPLETE" and make 'reply_to_user' ask politely for the missing info (e.g., "What time should I remind you to take your Dolo 650?").
-    4. If they want to cancel, set intent to "CANCEL" and ask which medicine.
-    5. If you have both medicine and 24h time, set intent to "SET" and confirm it.
-    """
-    
+    1. To SET a reminder, you MUST have the 'medicine_name' and convert the time into 'time_24h' (HH:MM). Set intent to "SET".
+    2. LOGGING: If the user says "taken", "yes", or "missed":
+       - You MUST set intent to "LOG_MEDICATION".
+       - You MUST look at the CHAT CONTEXT to find the medicine name and put it in 'medicine_name'.
+       - Set 'log_status' to "Taken" or "Missed".
+    3. If they are just chatting generally about reminders, or if you CANNOT figure out the medicine name from the context, set intent to "INCOMPLETE".
+   """ 
     details = structured_llm.invoke(prompt)
     
-    # --- TOOL EXECUTION: SAVING TO SUPABASE ---
-    if details.intent == "SET" and details.medicine_name and details.time_24h:
-        print(f"🛠️ TOOL CALL: Creating Supabase Reminder for {user_phone} | Med: {details.medicine_name} | 24H Time: {details.time_24h}")
+    # 📝 THE WHATSAPP TEMPLATE
+    help_template = """🔔 *Arogya Mitra Reminder Assistant* 🔔
+
+I can help you manage your daily medications! Just talk to me naturally. 
+
+*1️⃣ Set a New Reminder*
+🗣️ *"Remind me to take Paracetamol every day at 8 PM"*
+
+*2️⃣ Check Your Reminders*
+🗣️ *"What are my active reminders?"*
+
+*3️⃣ Log Your Medicine*
+🗣️ *"I just took my Paracetamol"*
+
+*4️⃣ Cancel a Reminder*
+🗣️ *"Cancel my Aspirin reminder"*
+
+What would you like to do? 🤔"""
+    
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY")
+    
+    if supabase_url and supabase_key:
+        supabase_client = create_client(supabase_url, supabase_key)
         
-        supabase_url = os.environ.get("SUPABASE_URL")
-        supabase_key = os.environ.get("SUPABASE_SERVICE_KEY")
-        if supabase_url and supabase_key:
+        # --- TOOL 1: SETTING REMINDERS ---
+        if details.intent == "SET" and details.time_24h:
+            print(f"🛠️ TOOL CALL: Creating Reminder | Med: {details.medicine_name} | 24H: {details.time_24h}")
             try:
-                supabase_client = create_client(supabase_url, supabase_key)
-                
-                # We save the strict HH:MM time into the database
                 supabase_client.table("reminders").insert({
                     "patient_id": user_phone,
                     "item_name": details.medicine_name,
                     "reminder_type": "pill",
-                    "cron_expression": details.time_24h, # Saving '20:00' here!
+                    "cron_expression": details.time_24h,
                     "is_active": True
                 }).execute()
-                print("✅ Reminder saved to DB successfully in 24H format!")
             except Exception as e:
-                print(f"❌ Failed to save reminder to DB: {e}")
-                details.reply_to_user = "I'm sorry, my database is offline. I couldn't save your reminder."
+                print(f"❌ DB Error: {e}")
                 
-    elif details.intent == "CANCEL":
-        print(f"🛠️ TOOL CALL: Agent attempting to cancel reminders for {user_phone}")
-        # Add Supabase delete logic here later!
-    
+        # --- TOOL 2: LOGGING ADHERENCE ---
+        elif details.intent == "LOG_MEDICATION" and details.log_status:
+            print(f"🛠️ TOOL CALL: Logging Adherence | Med: {details.medicine_name} | Status: {details.log_status}")
+            try:
+                supabase_client.table("medication_logs").insert({
+                    "patient_id": user_phone,
+                    "medication_name": details.medicine_name,
+                    "status": details.log_status
+                }).execute()
+            except Exception as e:
+                print(f"❌ DB Error: {e}")
+
+    # --- 🛡️ THE TEMPLATE TRIGGER ---
+    if details.intent in ["GENERAL_CHAT", "INCOMPLETE"]:
+        # If they just said "reminders" or didn't give enough info, 
+        # override the AI's generated reply with our perfect template!
+        if not details.medicine_name or not details.time_24h:
+             details.reply_to_user = help_template
+
     return {"messages": [AIMessage(content=details.reply_to_user)]}

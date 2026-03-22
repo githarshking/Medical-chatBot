@@ -91,7 +91,8 @@ async def process_reminders(authorization: str = Header(None)):
     if authorization != f"Bearer {CRON_SECRET}":
         raise HTTPException(status_code=401, detail="Unauthorized Cron Trigger")
     
-    print("⏰ CRON TRIGGERED: Checking for due medical reminders...")
+    if due_reminders:
+        print(f"⏰ CRON: Found {len(due_reminders)} medical reminders to send right now!")
     
     # 2. Use our modular function to get the data
     reminders_list = fetch_due_reminders()
