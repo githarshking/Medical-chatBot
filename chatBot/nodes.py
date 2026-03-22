@@ -417,7 +417,8 @@ def reminder_agent_node(state: AgentState):
        - You MUST look at the CHAT CONTEXT to find the medicine name and put it in 'medicine_name'.
        - Set 'log_status' to "Taken" or "Missed".
     3. If they are just chatting generally about reminders, or if you CANNOT figure out the medicine name from the context, set intent to "INCOMPLETE".
-   """ 
+    4. CANCELLING: If the user wants to cancel, stop, or deactivate a reminder, set intent to "CANCEL" and extract the 'medicine_name'.
+    """
     details = structured_llm.invoke(prompt)
     
     # 📝 THE WHATSAPP TEMPLATE
@@ -470,6 +471,19 @@ What would you like to do? 🤔"""
                 }).execute()
             except Exception as e:
                 print(f"❌ DB Error: {e}")
+
+        # --- TOOL 3: CANCELLING REMINDERS ---
+        elif details.intent == "CANCEL" and details.medicine_name:
+            print(f"🛠️ TOOL CALL: Deactivating Reminder | Med: {details.medicine_name}")
+            try:
+                # We use .ilike() for case-insensitive matching just in case the AI capitalizes it differently
+                supabase_client.table("reminders").update({"is_active": False}) \
+                    .eq("patient_id", user_phone) \
+                    .ilike("item_name", f"%{details.medicine_name}%") \
+                    .execute()
+                print(f"✅ Successfully deactivated {details.medicine_name} in DB.")
+            except Exception as e:
+                print(f"❌ DB Error during cancellation: {e}")
 
     # --- 🛡️ THE TEMPLATE TRIGGER ---
     if details.intent in ["GENERAL_CHAT", "INCOMPLETE"]:
