@@ -263,18 +263,24 @@ def start_worker():
     
     while True:
         try:
-            # Grab the message from the queue
-            queue_name, message_data = redis_client.brpop(["urgent_reminders", "whatsapp_queue"], timeout=0)
-            payload = json.loads(message_data.decode("utf-8"))
+            # Change timeout from 0 (infinite block) to 5 seconds.
+            # Upstash sometimes charges heavily for long-lived blocking connections.
+            result = redis_client.brpop(["urgent_reminders", "whatsapp_queue"], timeout=5)
             
-            # 3. 🚀 FIRE AND FORGET!
-            # Instead of waiting for process_whatsapp_message to finish, 
-            # we throw it to a background thread and immediately loop again!
-            executor.submit(process_whatsapp_message, payload)
-            
+            if result:
+                queue_name, message_data = result
+                payload = json.loads(message_data.decode("utf-8"))
+                
+                # 🚀 FIRE AND FORGET!
+                # Instead of waiting for process_whatsapp_message to finish, 
+                # we throw it to a background thread and immediately loop again!
+                executor.submit(process_whatsapp_message, payload)
+                
         except Exception as e:
-            print(f"❌ Worker Connection Error: {e}")
-            time.sleep(2) # Pause briefly before retrying so we don't spam errors
+            print(f"🔥 Worker Connection Error: {e}")
+            # THE FIX: If Upstash throws an error, force the worker to wait 5 seconds!
+            # This prevents it from retrying 1,000 times a second and burning your quota.
+            time.sleep(5)
 
 if __name__ == "__main__":
     start_worker()
