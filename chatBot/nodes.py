@@ -397,7 +397,7 @@ def memory_manager_node(state: AgentState):
     return {"messages": []}
 
 class ReminderDetails(BaseModel):
-    intent: Literal["SET", "CANCEL", "INCOMPLETE", "LOG_MEDICATION", "GENERAL_CHAT", "LIST"] = Field(description="The user's core intent regarding medications.")
+    intent: Literal["SET", "CANCEL", "INCOMPLETE", "LOG_MEDICATION", "GENERAL_CHAT", "LIST", "UPDATE"] = Field(description="The user's core intent regarding medications.")
     medicine_name: Optional[str] = Field(default="Unknown Medication", description="The name of the medicine.")
     time_24h: Optional[str] = Field(default=None, description="The daily reminder time in strict 24-hour HH:MM format (e.g., '20:00' for 8 PM).")
     log_status: Optional[str] = Field(default=None, description="'Taken' or 'Missed' if the user is logging their medication.")
@@ -436,14 +436,18 @@ def reminder_agent_node(state: AgentState):
     {history_text}
     
     RULES:
-    1. To SET a reminder, you MUST have the 'medicine_name' and convert the time into 'time_24h' (HH:MM). Set intent to "SET".
-    2. LOGGING: If the user says "taken", "yes", or "missed":
+    1. To SET a new reminder, you MUST have the 'medicine_name' and convert the time into 'time_24h' (HH:MM). Set intent to "SET".
+    2. UPDATING: If the user wants to change or update the time of an existing reminder:
+       - Set intent to "UPDATE".
+       - Extract the 'medicine_name'.
+       - Convert the NEW time into 'time_24h' (HH:MM).
+    3. LOGGING: If the user says "taken", "yes", or "missed":
        - You MUST set intent to "LOG_MEDICATION".
        - You MUST look at the CHAT CONTEXT to find the medicine name and put it in 'medicine_name'.
        - Set 'log_status' to "Taken" or "Missed".
-    3. If they are just chatting generally about reminders, or if you CANNOT figure out the medicine name from the context, set intent to "INCOMPLETE".
-    4. CANCELLING: If the user wants to cancel, stop, or deactivate a reminder, set intent to "CANCEL" and extract the 'medicine_name'.
-    5. LISTING: If the user asks to see, check, or list their active reminders, set intent to "LIST".
+    4. If they are just chatting generally about reminders, or if you CANNOT figure out the medicine name from the context, set intent to "INCOMPLETE".
+    5. CANCELLING: If the user wants to cancel, stop, or deactivate a reminder, set intent to "CANCEL" and extract the 'medicine_name'.
+    6. LISTING: If the user asks to see, check, or list their active reminders, set intent to "LIST".
     """
     details = structured_llm.invoke(prompt)
     
@@ -510,6 +514,20 @@ What would you like to do? 🤔"""
                 print(f"✅ Successfully deactivated {details.medicine_name} in DB.")
             except Exception as e:
                 print(f"❌ DB Error during cancellation: {e}")
+
+        # --- TOOL 5: UPDATING REMINDERS ---
+        elif details.intent == "UPDATE" and details.medicine_name and details.time_24h:
+            print(f"🛠️ TOOL CALL: Updating Reminder | Med: {details.medicine_name} | New Time: {details.time_24h}")
+            try:
+                # Find the active reminder for this patient and medicine, and change the cron_expression
+                supabase_client.table("reminders").update({"cron_expression": details.time_24h}) \
+                    .eq("patient_id", user_phone) \
+                    .eq("is_active", True) \
+                    .ilike("item_name", f"%{details.medicine_name}%") \
+                    .execute()
+                print(f"✅ Successfully updated {details.medicine_name} to {details.time_24h} in DB.")
+            except Exception as e:
+                print(f"❌ DB Error during update: {e}")
 
         # --- TOOL 4: LISTING ACTIVE REMINDERS ---
         elif details.intent == "LIST":
