@@ -69,7 +69,7 @@ Instead of a single monolithic prompt, the system deploys **7 specialized nodes*
               │(Hardcoded)│ │(70B)   │  │  │(Agent3)│  │             │
               └──────┬───┘  └───┬────┘  │  └───┬────┘  └────────┬────┘
                      │          │       │      │                │
-                     │          │  ┌────▼────────── ──┐         │
+                     │          │  ┌────▼──────▼──────┐         │
                      │          │  │  GENERAL Path    │         │
                      │          │  │  (Fan-Out)       │         │
                      │          │  │                  │         │
